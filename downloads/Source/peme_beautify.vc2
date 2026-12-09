@@ -278,6 +278,7 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		*m: addasphase
 		*m: addnewlocal
 		*m: addobjectidlist
+		*m: addreferencelocals		&& Adds variables and arrays passed by reference, @lcVar or DO ... WITH lcVar, as assigned locals.
 		*m: alignsemicolons
 		*m: atnew
 		*m: beautifycodeblock
@@ -325,6 +326,7 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		*m: insertidothers
 		*m: insertlocalids
 		*m: iskeyword
+		*m: markusedlocals		&& Marks existing LOCALs whose name appears outside the LOCAL statements (aNewLocals col 9), so they are no orphans.
 		*m: movelocalstotop
 		*m: nativebeautify
 		*m: parsecodeline
@@ -604,7 +606,48 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 				Endfor
 			Endif
 		Endif
-		
+
+	ENDPROC
+
+	PROCEDURE addreferencelocals		&& Adds variables and arrays passed by reference, @lcVar or DO ... WITH lcVar, as assigned locals.
+		Lparameters lcSourceLine, lcWord1, lcWord2, loRegExp
+		*-- TONI KOEHLER 2026-12-09
+		*-- A variable or an array passed by reference gets its value from the called routine, like an assignment:
+		*--   @lcVar, @laArray                 in any call
+		*--   DO Proc WITH lcVar, laArray      DO passes plain names by reference
+		*-- An expression, an array element or a parenthesized name is passed by value and is not added.
+		Local lcLine, lcParam, lcParams, lnI, loMatch, loMatches
+
+		lcLine = lcSourceLine
+		If Empty (lcLine) Or Left (lcWord1, 4) == 'text'
+			Return
+		Endif
+
+		* Without strings, so that a mail address in a string is no reference
+		loRegExp.Pattern = '"[^"]*"|' + "'[^']*'"
+		lcLine = loRegExp.Replace (lcLine, ' ')
+
+		* @lcVar, @laArray - not the command @ ... SAY / GET / CLEAR
+		If '@' $ lcLine And Left (Ltrim (lcLine), 1) # '@'
+			loRegExp.Pattern = '@\s*((m\.)?[a-z_][a-z0-9_]*)(?![a-z0-9_.])'
+			loMatches = loRegExp.Execute (lcLine)
+			For Each loMatch In loMatches
+				This.AddNewLocal (loMatch.SubMatches.Item(0))
+			Endfor
+		Endif
+
+		* DO Proc WITH lcVar, laArray
+		If lcWord1 == 'do' And Not Inlist (lcWord2, 'while', 'case', 'form') And ' with ' $ Lower (lcLine)
+			lcParams = This.RemoveParens (Substr (lcLine, Atc (' with ', lcLine) + 6))
+			loRegExp.Pattern = '^(m\.)?[a-z_][a-z0-9_]*$'
+			For lnI = 1 To Getwordcount (lcParams, ',')
+				lcParam = Alltrim (Getwordnum (lcParams, lnI, ','), 1, ' ', Tab, ';')
+				If loRegExp.Test (lcParam) And Not Inlist (Lower (lcParam), 'this', 'thisform', 'thisformset')
+					This.AddNewLocal (lcParam)
+				Endif
+			Endfor
+		Endif
+
 	ENDPROC
 
 	PROCEDURE alignsemicolons
@@ -2507,7 +2550,7 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		Local lcArrayDims, lcASPhrase, lcCode, lcLine, lcLocalName, lcLocalPhrase, lcLocalsPlugIn, lcName
 		Local lcResult, lcVar, llAlreadyLocal, llArray, llCommasBeforeLocals, llContinuation, llHasASPhrase
 		Local llStartsWithL, llUseAsPhrase, llUseTabs, lnMaxWidth, lnRow, lnSelectionType, lnType
-		Local llAssigned, llRemoveOrphanLocals, llSortCreatedLocals
+		Local llAssigned, llRemoveOrphanLocals, llSortCreatedLocals, llUsed
 		Local llLocalsPureLocal, llSpaceBeforeCommas, llLocalsAlignAS
 		Local llLocalArray, llArrayRoundBracket, lcLocalArrayName, lcLocalKeyWrd, lcResultArray, lcArrayBracket_Start, lcArrayBracket_End
 		Local lcComma, lnLines, lnLine, lnPos, lnPosMax, Lcas
@@ -2626,6 +2669,7 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 					llAlreadyLocal = .aNewLocals (lnRow, 6)
 					lcArrayDims	   = .aNewLocals (lnRow, 7)
 					llAssigned     = .aNewLocals (lnRow, 8)
+					llUsed         = .aNewLocals (lnRow, 9)
 		
 					lcName = lcName + Iif (llArray, lcArrayBracket_Start + lcArrayDims + lcArrayBracket_End, '')
 		
@@ -2641,7 +2685,8 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		* local array on llLocalArray only on lnType < 1
 							Loop
 		
-						Case llRemoveOrphanLocals And llAlreadyLocal And (Not llAssigned) And (Not llArray)
+						*-- TONI KOEHLER 2026-12-09: an orphan is a LOCAL whose name appears nowhere else, see MarkUsedLocals
+						Case llRemoveOrphanLocals And llAlreadyLocal And (Not llAssigned) And (Not llUsed) And (Not llArray)
 							Loop
 		
 						Case llUseAsPhrase And llStartsWithL
@@ -2799,11 +2844,11 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		*    Col 5 = Begins with lowercase 'l'
 		*    Col 6 = Already found in LOCALs
 		*    Col 7 = Array parameters
-		*    Col 8 = Actual assignment?
-		*    Col 9 = <Unused>
+		*    Col 8 = Actual assignment? Includes passing by reference, see AddReferenceLocals
+		*    Col 9 = Name used outside the LOCAL statements, see MarkUsedLocals
 		*    Col 10 = <Unused>
-		
-		Local laLocals[1], laWithEndWith[1]
+
+		Local laLocals[1], laWithEndWith[1], loRegExpRef
 		Local lcArrayFunc, lcArrayFunctions, lcArrayLine, lcASPhrase, lcChar
 		Local lcCurrentWithEndWith, lcDims, lcExpression, lcName, lcObjClassLib, lcObjType, lcParams, lcParse
 		Local lcSourceLine, lcTmp, lcVar, lcWord, lcWord1, lcWord2, llCreateObject, llFirstTimeThru, llNameOK
@@ -2824,8 +2869,10 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		loRegExp = This.oUtils.GetRegExp()
 		loRegExp.Pattern  = '[\s\;]*\('
 		*!*	/Changed by: SF 31.3.2022
-		
-		
+
+		*-- TONI KOEHLER 2026-12-09: own object, the pattern of loRegExp is used in the loop
+		loRegExpRef = This.oUtils.GetRegExp()
+
 		For lnLoop = lnStartLoop To lnEndLoop
 			lcSourceLine = This.GetSourceCodeLine (@lnLoop, , .T.)
 			lcWord1 = Lower (THIS.GetWordNumX (lcSourceLine, 1))
@@ -3001,7 +3048,10 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 					Endif
 				Endif
 			Endfor
-		
+
+			*-- TONI KOEHLER 2026-12-09 - Support for passing by reference, @lcVar and DO ... WITH lcVar
+			This.AddReferenceLocals (lcSourceLine, lcWord1, lcWord2, loRegExpRef)
+
 			*-- THM 08/31/06 - Support for 'DO FORM'
 			*-- RCE 01/23/09 - Support for WITH clause; respect Current Locals
 			If Left (Lower (lcSourceLine), 8) = 'do form '
@@ -3107,16 +3157,18 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		*    Col 5 = Begins with lowercase 'l'
 		*    Col 6 = Already found in LOCALs
 		*    Col 7 = Array parameters
-		*    Col 8 = Actual assignments
-		*    Col 9 = <Unused>
+		*    Col 8 = Actual assignments, includes passing by reference
+		*    Col 9 = Name used outside the LOCAL statements
 		*    Col 10 = <Unused>
-		
+
 		*SF 2023/05/26
 		*changed the insertion of LOCALS below [L]PARA, wherever it is located, while keeping old behaviour if no parameters
 		*issue #104
 		THIS.cCurrentLocals = THIS.FindCurrentLocals (lnStartLine, lnEndLine, THIS.oPrefs.lMovelocals)
 		THIS.lNoDotsInAssignments = .T.
 		THIS.CreateNewLocals (lnStartLine, lnEndLine)
+		*-- TONI KOEHLER 2026-12-09: an existing LOCAL that is only read is no orphan
+		THIS.MarkUsedLocals (lnStartLine, lnEndLine)
 		lcLocalStatements = THIS.CreateLocalStatements()
 		lnFirstLocalPos = 0
 		
@@ -3988,6 +4040,42 @@ DEFINE CLASS beautify AS basebeautify OF "peme_beautify.vcx"
 		Lparameters lcWord
 		
 		Return Indexseek (Upper (lcWord) + ' ', .F., 'FDKEYWRD')
+	ENDPROC
+
+	PROCEDURE markusedlocals		&& Marks existing LOCALs whose name appears outside the LOCAL statements (aNewLocals col 9), so they are no orphans.
+		Lparameters lnStartLine, lnEndLine
+		*-- TONI KOEHLER 2026-12-09
+		*-- "Remove orphan LOCALs" removed every existing LOCAL without an assignment, also one that is only read,
+		*-- passed with @ or tested after a call. An orphan is a LOCAL whose name appears nowhere outside the LOCAL
+		*-- statements and comment lines. A name in a string or a TEXT block counts as used, e.g. EVALUATE("lcValue")
+		*-- or SQLEXEC() with "?lnId": better a LOCAL too much than one too few.
+		Local lcCode, lcSourceLine, lcWord1, lnLoop, lnRow, loRegExp
+
+		If This.nNewLocalsCount = 0
+			Return
+		Endif
+
+		lcCode = ''
+		For lnLoop = lnStartLine To lnEndLine
+			lcSourceLine = This.GetSourceCodeLine (@lnLoop, , .T.)
+			lcWord1 = Lower (This.GetWordNumX (lcSourceLine, 1))
+			Do Case
+				Case Empty (lcSourceLine)
+				Case Left (lcWord1, 1) == '*' Or (Len (lcWord1) >= 4 And 'note ' = lcWord1)
+				Case Len (lcWord1) >= 4 And 'local ' = (lcWord1 + ' ')
+				Otherwise
+					lcCode = lcCode + ' ' + lcSourceLine + CR
+			Endcase
+		Endfor
+
+		loRegExp = This.oUtils.GetRegExp()
+		For lnRow = 1 To This.nNewLocalsCount
+			If This.aNewLocals (lnRow, 6) And Not This.aNewLocals (lnRow, 8)
+				loRegExp.Pattern = '(^|[^a-z0-9_.])(m\.)?' + Alltrim (This.aNewLocals (lnRow, 1)) + '(?![a-z0-9_])'
+				This.aNewLocals (lnRow, 9) = loRegExp.Test (lcCode)
+			Endif
+		Endfor
+
 	ENDPROC
 
 	PROCEDURE movelocalstotop
